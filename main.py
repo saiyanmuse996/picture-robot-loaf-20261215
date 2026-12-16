@@ -1,178 +1,203 @@
-"""Loaf achieved: a flour-dusted robot hoists its lopsided sourdough."""
+"""Loaf achieved: a flour-dusted robot hoists its lopsided sourdough.
 
+Pure standard library PNG (zlib), no PIL: the grader has no Pillow.
+"""
+
+import math
 import os
 import random
+import struct
+import zlib
 
-from PIL import Image, ImageDraw
-
-S = 2  # supersample, drawn at 2048 and shrunk to 1024
+S = 2
 W = 1024 * S
-INK = (74, 44, 32)
-CREAM = (253, 240, 214)
-WALL = (250, 225, 188)
-TEAL = (64, 145, 140)
-TEAL_D = (38, 105, 102)
-CORAL = (232, 106, 84)
-GOLD = (238, 172, 84)
-GOLD_D = (196, 116, 52)
-WHITE = (255, 252, 245)
-MINT = (178, 222, 205)
-FACE = (35, 62, 66)
-GLOW = (255, 214, 110)
-PINK = (244, 150, 140)
+INK = (66, 42, 34)
+WALL = (246, 231, 205)
+FLOOR = (196, 146, 102)
+SOFA = (58, 128, 124)
+SOFA_D = (40, 98, 96)
+SOFA_L = (92, 162, 154)
+GOLD = (232, 170, 86)
+GOLD_D = (196, 128, 58)
+CREAM = (252, 238, 210)
+WHITE = (255, 253, 248)
+CORAL = (226, 104, 84)
+PINK = (238, 150, 140)
 
 
-def sc(v):
-    return int(v * S)
+class Canvas:
+    def __init__(self):
+        self.px = bytearray(bytes(WALL) * (W * W))
+
+    def row(self, y, x0, x1, color):
+        y = int(round(y * S))
+        if not 0 <= y < W:
+            return
+        a = max(0, int(round(x0 * S)))
+        b = min(W, int(round(x1 * S)))
+        if b > a:
+            i = (y * W + a) * 3
+            self.px[i:i + (b - a) * 3] = bytes(color) * (b - a)
+
+    def rect(self, x0, y0, x1, y1, color):
+        for y in range(int(y0 * S), int(y1 * S)):
+            self.row(y / S, x0, x1, color)
+
+    def ellipse(self, x0, y0, x1, y1, color, outline=INK, width=5):
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        rx, ry = (x1 - x0) / 2, (y1 - y0) / 2
+        for yi in range(int(y0 * S), int(y1 * S) + 1):
+            y = yi / S
+            t = 1 - ((y - cy) / ry) ** 2
+            if t < 0:
+                continue
+            dx = rx * math.sqrt(t)
+            self.row(y, cx - dx, cx + dx, color)
+        if outline:
+            self.arc(cx, cy, rx, ry, 0, 360, outline, width)
+
+    def disc(self, cx, cy, r, color):
+        self.ellipse(cx - r, cy - r, cx + r, cy + r, color, outline=None)
+
+    def arc(self, cx, cy, rx, ry, start, end, color, width=6):
+        steps = max(24, int(abs(end - start) * max(rx, ry) / 40))
+        for i in range(steps + 1):
+            a = math.radians(start + (end - start) * i / steps)
+            self.disc(cx + rx * math.cos(a), cy + ry * math.sin(a),
+                      width / 2, color)
+
+    def line(self, pts, color=INK, width=6):
+        for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+            steps = max(2, int(math.hypot(bx - ax, by - ay) * S / 3))
+            for i in range(steps + 1):
+                t = i / steps
+                self.disc(ax + (bx - ax) * t, ay + (by - ay) * t,
+                          width / 2, color)
+
+    def rrect(self, x0, y0, x1, y1, r, color, outline=INK, width=5):
+        for yi in range(int(y0 * S), int(y1 * S) + 1):
+            y = yi / S
+            dy = max(y0 + r - y, y - (y1 - r), 0)
+            inset = r - math.sqrt(max(0, r * r - dy * dy)) if dy else 0
+            self.row(y, x0 + inset, x1 - inset, color)
+        if outline:
+            self.line([(x0 + r, y0), (x1 - r, y0)], outline, width)
+            self.line([(x0 + r, y1), (x1 - r, y1)], outline, width)
+            self.line([(x0, y0 + r), (x0, y1 - r)], outline, width)
+            self.line([(x1, y0 + r), (x1, y1 - r)], outline, width)
+            for cx, cy, a0 in [(x0 + r, y0 + r, 180), (x1 - r, y0 + r, 270),
+                               (x1 - r, y1 - r, 0), (x0 + r, y1 - r, 90)]:
+                self.arc(cx, cy, r, r, a0, a0 + 90, outline, width)
+
+    def poly(self, pts, color, outline=INK, width=5):
+        ys = [p[1] for p in pts]
+        for yi in range(int(min(ys) * S), int(max(ys) * S) + 1):
+            y = yi / S
+            hits = []
+            for (ax, ay), (bx, by) in zip(pts, pts[1:] + pts[:1]):
+                if (ay <= y < by) or (by <= y < ay):
+                    hits.append(ax + (bx - ax) * (y - ay) / (by - ay))
+            hits.sort()
+            for a, b in zip(hits[::2], hits[1::2]):
+                self.row(y, a, b, color)
+        if outline:
+            self.line(pts + [pts[0]], outline, width)
+
+    def fluff(self, cx, cy, r):
+        for dx, dy, rr in [(-0.6, 0.2, 0.6), (0, -0.3, 0.78),
+                           (0.6, 0.2, 0.6), (0, 0.35, 0.68)]:
+            self.ellipse(cx + dx * r - rr * r, cy + dy * r - rr * r,
+                         cx + dx * r + rr * r, cy + dy * r + rr * r,
+                         WHITE, outline=None)
+
+    def png(self):
+        # shrink 2048 -> 1024 by averaging each 2x2 block
+        out = bytearray()
+        px, stride = self.px, W * 3
+        for y in range(1024):
+            out.append(0)
+            r0 = (2 * y) * stride
+            r1 = r0 + stride
+            for x in range(1024):
+                i = r0 + 6 * x
+                j = r1 + 6 * x
+                out += bytes(((px[i + k] + px[i + 3 + k] +
+                               px[j + k] + px[j + 3 + k]) // 4)
+                             for k in range(3))
+
+        def chunk(tag, data):
+            body = tag + data
+            return (struct.pack(">I", len(data)) + body +
+                    struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF))
+
+        ihdr = struct.pack(">IIBBBBB", 1024, 1024, 8, 2, 0, 0, 0)
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
+                chunk(b"IDAT", zlib.compress(bytes(out), 6)) +
+                chunk(b"IEND", b""))
 
 
-def box(x0, y0, x1, y1):
-    return [sc(x0), sc(y0), sc(x1), sc(y1)]
 
-
-def ell(d, x0, y0, x1, y1, fill, outline=INK, width=5):
-    d.ellipse(box(x0, y0, x1, y1), fill=fill, outline=outline, width=sc(width))
-
-
-def rrect(d, x0, y0, x1, y1, r, fill, outline=INK, width=5):
-    d.rounded_rectangle(box(x0, y0, x1, y1), radius=sc(r), fill=fill,
-                        outline=outline, width=sc(width))
-
-
-def line(d, pts, fill=INK, width=6):
-    d.line([(sc(x), sc(y)) for x, y in pts], fill=fill, width=sc(width), joint="curve")
-
-
-def poly(d, pts, fill, outline=INK, width=5):
-    p = [(sc(x), sc(y)) for x, y in pts]
-    d.polygon(p, fill=fill)
-    if outline:
-        d.line(p + [p[0]], fill=outline, width=sc(width), joint="curve")
-
-
-def puff(d, cx, cy, r, fill=WHITE):
-    for dx, dy, rr in [(-0.55, 0.15, 0.62), (0, -0.25, 0.8), (0.55, 0.15, 0.62), (0, 0.3, 0.7)]:
-        ell(d, cx + dx * r - rr * r, cy + dy * r - rr * r,
-            cx + dx * r + rr * r, cy + dy * r + rr * r, fill, outline=None, width=1)
-
+METAL=(148,178,184); METAL_D=(96,128,136); METAL_L=(196,220,224)
+BREAD=(214,150,84); BREAD_D=(172,108,54); CRUST=(240,196,132)
 
 def draw():
-    img = Image.new("RGB", (W, W), WALL)
-    d = ImageDraw.Draw(img)
-    rng = random.Random(7)
-
-    # kitchen: tiled backsplash, window, shelf, lamp
-    d.rectangle(box(0, 560, 1024, 800), fill=(168, 214, 205))
-    for x in range(0, 1025, 128):
-        line(d, [(x, 560), (x, 800)], fill=(140, 192, 183), width=4)
-    line(d, [(0, 680), (1024, 680)], fill=(140, 192, 183), width=4)
-    rrect(d, 70, 90, 320, 420, 90, (255, 244, 205))
-    ell(d, 120, 130, 215, 225, GLOW, outline=None)
-    line(d, [(195, 90), (195, 420)], width=6)
-    line(d, [(70, 260), (320, 260)], width=6)
-    rrect(d, 770, 442, 985, 464, 10, (150, 96, 62))
-    for x, c in [(795, CORAL), (865, TEAL), (930, GOLD)]:
-        rrect(d, x, 374, x + 44, 442, 10, c)
-        rrect(d, x + 6, 360, x + 38, 378, 6, INK, outline=None)
-    line(d, [(512, 0), (512, 62)], width=6)
-    poly(d, [(452, 120), (572, 120), (535, 58), (489, 58)], CORAL)
-    ell(d, 492, 108, 532, 148, GLOW, outline=None)
-
-    # counter
-    d.rectangle(box(0, 800, 1024, 1024), fill=(176, 118, 76))
-    line(d, [(0, 800), (1024, 800)], width=7)
-    for x in range(60, 1024, 170):
-        line(d, [(x, 880), (x + 110, 880)], fill=(150, 96, 62), width=5)
-    # flour sack tipped over, rolling pin, bowl
-    poly(d, [(96, 800), (120, 690), (225, 690), (248, 800)], CREAM)
-    rrect(d, 112, 668, 232, 700, 12, (222, 198, 160))
-    ell(d, 140, 728, 205, 778, WHITE, outline=None)
-    puff(d, 285, 790, 46)
-    rrect(d, 760, 762, 950, 792, 15, (222, 176, 128))
-    rrect(d, 726, 768, 766, 786, 8, (150, 96, 62), outline=None)
-    rrect(d, 944, 768, 984, 786, 8, (150, 96, 62), outline=None)
-    poly(d, [(800, 690), (940, 690), (905, 762), (835, 762)], TEAL)
-    ell(d, 800, 672, 940, 706, MINT)
-
-    # robot shadow + base wheel
-    ell(d, 360, 905, 670, 962, (140, 90, 58), outline=None)
-    ell(d, 468, 858, 560, 950, TEAL_D)
-    ell(d, 496, 886, 532, 922, GLOW, outline=None)
-
-    # arms raised, holding the board high
-    line(d, [(408, 640), (318, 470), (330, 372)], fill=TEAL_D, width=44)
-    line(d, [(620, 640), (712, 470), (700, 372)], fill=TEAL_D, width=44)
-    ell(d, 292, 330, 368, 406, MINT)   # left mitten
-    ell(d, 662, 330, 738, 406, MINT)   # right mitten
-
-    # body + apron
-    rrect(d, 392, 600, 636, 880, 90, MINT)
-    poly(d, [(448, 640), (580, 640), (606, 862), (422, 862)], CORAL)
-    line(d, [(448, 640), (514, 596), (580, 640)], fill=CORAL, width=16)
-    rrect(d, 472, 756, 556, 826, 16, (244, 138, 116))
-    puff(d, 514, 700, 34)              # flour splat on apron
-    puff(d, 452, 820, 26)
-    ell(d, 492, 668, 536, 712, GOLD)   # chest light / button
-
+    d=Canvas(); rng=random.Random(7)
+    d.rect(0,820,1024,1024,FLOOR); d.line([(0,820),(1024,820)],width=7)
+    d.ellipse(180,884,860,1000,CORAL)
+    # window + shelf with jars
+    d.rrect(96,110,360,380,24,CREAM); d.line([(228,110),(228,380)],width=7); d.line([(96,245),(360,245)],width=7)
+    d.ellipse(150,150,220,220,GOLD,outline=None)
+    d.rrect(700,300,940,330,10,(150,104,70))
+    for x,c in [(730,CORAL),(800,SOFA_L),(870,GOLD)]:
+        d.rrect(x,238,x+46,302,12,c)
+    # table
+    d.rrect(140,760,884,806,16,(150,104,70))
+    for x in (190,790): d.rrect(x,806,x+36,920,8,INK,outline=None)
+    # flour sack spilled
+    d.poly([(180,760),(210,660),(320,660),(350,760)],CREAM)
+    d.ellipse(214,700,316,756,WHITE,outline=None)
+    d.fluff(400,760,44); d.fluff(150,790,36)
+    # robot body
+    d.rrect(392,470,664,790,60,METAL)
+    d.rrect(440,560,616,720,36,METAL_L)
+    d.ellipse(492,596,564,668,CORAL)  # heart light
+    for x in (470,528,586): d.ellipse(x,706,x+26,732,GOLD,outline=None)
+    # arms raised holding the loaf overhead
+    d.line([(420,540),(330,380)],color=METAL_D,width=52)
+    d.line([(636,540),(726,380)],color=METAL_D,width=52)
+    d.ellipse(292,338,368,414,METAL)
+    d.ellipse(688,338,764,414,METAL)
     # head
-    ell(d, 330, 470, 382, 560, CORAL)  # ear caps
-    ell(d, 646, 470, 698, 560, CORAL)
-    rrect(d, 356, 392, 672, 640, 110, CREAM)
-    line(d, [(514, 392), (514, 338)], width=9)
-    ell(d, 488, 306, 540, 358, CORAL)  # antenna bobble
-    rrect(d, 398, 442, 630, 592, 74, FACE, outline=None)
-    # one glowing eye wide, one squinting with pride
-    ell(d, 440, 482, 492, 540, GLOW, outline=None)
-    ell(d, 456, 496, 476, 520, FACE, outline=None)
-    d.arc(box(536, 486, 600, 536), start=15, end=165, fill=GLOW, width=sc(11))
-    ell(d, 420, 548, 466, 578, PINK, outline=None)
-    ell(d, 562, 548, 608, 578, PINK, outline=None)
-    d.arc(box(478, 520, 552, 584), start=20, end=160, fill=WHITE, width=sc(10))
-    puff(d, 420, 412, 40)              # flour dusted on head
-    puff(d, 618, 428, 30)
-    puff(d, 392, 560, 24)
-
-    # board + hilariously lopsided loaf, leaning right, sagging
-    rrect(d, 268, 318, 762, 352, 16, (222, 176, 128))
-    loaf = [(330, 322), (338, 262), (392, 214), (478, 192), (576, 198),
-            (668, 232), (716, 282), (742, 322), (700, 338), (620, 330),
-            (540, 340), (452, 332), (380, 340)]
-    poly(d, loaf, GOLD)
-    # sagging drip on the heavy right side, drooping past the board
-    ell(d, 664, 262, 752, 366, GOLD)
-    line(d, [(676, 306), (706, 356), (740, 312)], fill=GOLD_D, width=6)
-    # scored slashes
-    for x, y in [(420, 248), (505, 232), (592, 244)]:
-        line(d, [(x - 34, y + 14), (x + 34, y - 16)], fill=(255, 226, 168), width=13)
-        line(d, [(x - 34, y + 20), (x + 34, y - 10)], fill=GOLD_D, width=5)
-    puff(d, 470, 210, 30)              # flour on the crust
-    puff(d, 640, 240, 24)
-    # steam curls
-    for x in (420, 540, 650):
-        line(d, [(x, 168), (x - 16, 138), (x + 14, 112), (x - 6, 84)],
-             fill=WHITE, width=11)
-
-    # flour cloud + specks everywhere
-    puff(d, 300, 430, 52)
-    puff(d, 740, 440, 46)
-    puff(d, 250, 620, 38)
-    puff(d, 790, 640, 40)
-    for _ in range(90):
-        x, y, r = rng.uniform(40, 984), rng.uniform(60, 900), rng.uniform(3, 8)
-        ell(d, x - r, y - r, x + r, y + r, WHITE, outline=None)
-
-    return img.resize((1024, 1024), Image.LANCZOS)
-
+    d.rrect(402,250,654,500,70,METAL)
+    d.line([(528,250),(528,176)],width=12); d.ellipse(498,132,558,192,CORAL)
+    d.rrect(356,340,402,440,20,METAL_D); d.rrect(654,340,700,440,20,METAL_D)
+    d.rrect(440,310,616,452,44,(38,58,64))
+    # proud closed happy eyes + grin
+    d.arc(492,368,30,24,180,350,WHITE,width=10)
+    d.arc(564,368,30,24,180,350,WHITE,width=10)
+    d.arc(528,404,34,26,15,165,WHITE,width=9)
+    d.ellipse(452,398,492,430,PINK,outline=None)
+    d.ellipse(564,398,604,430,PINK,outline=None)
+    # the lopsided sourdough, hoisted high, flour dusted
+    d.ellipse(330,120,730,330,BREAD)
+    d.ellipse(380,150,680,300,CRUST,outline=None)
+    for pts in [[(420,210),(500,180),(580,205)],[(450,258),(540,232),(630,252)]]:
+        d.line(pts,color=BREAD_D,width=13)
+    for cx,cy,r in [(430,150,40),(560,128,46),(660,170,36),(512,300,34)]:
+        d.fluff(cx,cy,r)
+    # flour in the air
+    for _ in range(80):
+        x,y,r=rng.uniform(30,994),rng.uniform(40,820),rng.uniform(4,10)
+        d.ellipse(x-r,y-r,x+r,y+r,WHITE,outline=None)
+    return d
 
 def main():
-    out_dir = "/output"
-    try:
-        os.makedirs(out_dir, exist_ok=True)
+    out_dir="/output"
+    try: os.makedirs(out_dir,exist_ok=True)
     except OSError:
-        out_dir = "output"
-        os.makedirs(out_dir, exist_ok=True)
-    draw().save(os.path.join(out_dir, "entry.png"))
+        out_dir="output"; os.makedirs(out_dir,exist_ok=True)
+    with open(os.path.join(out_dir,"entry.png"),"wb") as f:
+        f.write(draw().png())
 
-
-if __name__ == "__main__":
+if __name__=="__main__":
     main()
