@@ -1,203 +1,224 @@
-"""Loaf achieved: a flour-dusted robot hoists its lopsided sourdough.
+"""A flour-dusted kitchen robot hoists its first, lopsided sourdough.
 
-Pure standard library PNG (zlib), no PIL: the grader has no Pillow.
+Pure standard library: a tiny raster canvas plus a hand-rolled PNG writer.
+One glowing eye squints with pride while the loaf leans like it may slide
+clean off the board.
 """
 
 import math
 import os
-import random
 import struct
 import zlib
 
-S = 2
-W = 1024 * S
-INK = (66, 42, 34)
-WALL = (246, 231, 205)
-FLOOR = (196, 146, 102)
-SOFA = (58, 128, 124)
-SOFA_D = (40, 98, 96)
-SOFA_L = (92, 162, 154)
-GOLD = (232, 170, 86)
-GOLD_D = (196, 128, 58)
-CREAM = (252, 238, 210)
-WHITE = (255, 253, 248)
-CORAL = (226, 104, 84)
-PINK = (238, 150, 140)
+W = H = 1024
+px = bytearray(W * H * 3)
 
 
-class Canvas:
-    def __init__(self):
-        self.px = bytearray(bytes(WALL) * (W * W))
-
-    def row(self, y, x0, x1, color):
-        y = int(round(y * S))
-        if not 0 <= y < W:
-            return
-        a = max(0, int(round(x0 * S)))
-        b = min(W, int(round(x1 * S)))
-        if b > a:
-            i = (y * W + a) * 3
-            self.px[i:i + (b - a) * 3] = bytes(color) * (b - a)
-
-    def rect(self, x0, y0, x1, y1, color):
-        for y in range(int(y0 * S), int(y1 * S)):
-            self.row(y / S, x0, x1, color)
-
-    def ellipse(self, x0, y0, x1, y1, color, outline=INK, width=5):
-        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-        rx, ry = (x1 - x0) / 2, (y1 - y0) / 2
-        for yi in range(int(y0 * S), int(y1 * S) + 1):
-            y = yi / S
-            t = 1 - ((y - cy) / ry) ** 2
-            if t < 0:
-                continue
-            dx = rx * math.sqrt(t)
-            self.row(y, cx - dx, cx + dx, color)
-        if outline:
-            self.arc(cx, cy, rx, ry, 0, 360, outline, width)
-
-    def disc(self, cx, cy, r, color):
-        self.ellipse(cx - r, cy - r, cx + r, cy + r, color, outline=None)
-
-    def arc(self, cx, cy, rx, ry, start, end, color, width=6):
-        steps = max(24, int(abs(end - start) * max(rx, ry) / 40))
-        for i in range(steps + 1):
-            a = math.radians(start + (end - start) * i / steps)
-            self.disc(cx + rx * math.cos(a), cy + ry * math.sin(a),
-                      width / 2, color)
-
-    def line(self, pts, color=INK, width=6):
-        for (ax, ay), (bx, by) in zip(pts, pts[1:]):
-            steps = max(2, int(math.hypot(bx - ax, by - ay) * S / 3))
-            for i in range(steps + 1):
-                t = i / steps
-                self.disc(ax + (bx - ax) * t, ay + (by - ay) * t,
-                          width / 2, color)
-
-    def rrect(self, x0, y0, x1, y1, r, color, outline=INK, width=5):
-        for yi in range(int(y0 * S), int(y1 * S) + 1):
-            y = yi / S
-            dy = max(y0 + r - y, y - (y1 - r), 0)
-            inset = r - math.sqrt(max(0, r * r - dy * dy)) if dy else 0
-            self.row(y, x0 + inset, x1 - inset, color)
-        if outline:
-            self.line([(x0 + r, y0), (x1 - r, y0)], outline, width)
-            self.line([(x0 + r, y1), (x1 - r, y1)], outline, width)
-            self.line([(x0, y0 + r), (x0, y1 - r)], outline, width)
-            self.line([(x1, y0 + r), (x1, y1 - r)], outline, width)
-            for cx, cy, a0 in [(x0 + r, y0 + r, 180), (x1 - r, y0 + r, 270),
-                               (x1 - r, y1 - r, 0), (x0 + r, y1 - r, 90)]:
-                self.arc(cx, cy, r, r, a0, a0 + 90, outline, width)
-
-    def poly(self, pts, color, outline=INK, width=5):
-        ys = [p[1] for p in pts]
-        for yi in range(int(min(ys) * S), int(max(ys) * S) + 1):
-            y = yi / S
-            hits = []
-            for (ax, ay), (bx, by) in zip(pts, pts[1:] + pts[:1]):
-                if (ay <= y < by) or (by <= y < ay):
-                    hits.append(ax + (bx - ax) * (y - ay) / (by - ay))
-            hits.sort()
-            for a, b in zip(hits[::2], hits[1::2]):
-                self.row(y, a, b, color)
-        if outline:
-            self.line(pts + [pts[0]], outline, width)
-
-    def fluff(self, cx, cy, r):
-        for dx, dy, rr in [(-0.6, 0.2, 0.6), (0, -0.3, 0.78),
-                           (0.6, 0.2, 0.6), (0, 0.35, 0.68)]:
-            self.ellipse(cx + dx * r - rr * r, cy + dy * r - rr * r,
-                         cx + dx * r + rr * r, cy + dy * r + rr * r,
-                         WHITE, outline=None)
-
-    def png(self):
-        # shrink 2048 -> 1024 by averaging each 2x2 block
-        out = bytearray()
-        px, stride = self.px, W * 3
-        for y in range(1024):
-            out.append(0)
-            r0 = (2 * y) * stride
-            r1 = r0 + stride
-            for x in range(1024):
-                i = r0 + 6 * x
-                j = r1 + 6 * x
-                out += bytes(((px[i + k] + px[i + 3 + k] +
-                               px[j + k] + px[j + 3 + k]) // 4)
-                             for k in range(3))
-
-        def chunk(tag, data):
-            body = tag + data
-            return (struct.pack(">I", len(data)) + body +
-                    struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF))
-
-        ihdr = struct.pack(">IIBBBBB", 1024, 1024, 8, 2, 0, 0, 0)
-        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
-                chunk(b"IDAT", zlib.compress(bytes(out), 6)) +
-                chunk(b"IEND", b""))
+def put(x, y, rgb):
+    if 0 <= x < W and 0 <= y < H:
+        i = (y * W + x) * 3
+        px[i:i + 3] = bytes(rgb)
 
 
+def rect(x0, y0, x1, y1, rgb):
+    for y in range(max(0, y0), min(H, y1)):
+        for x in range(max(0, x0), min(W, x1)):
+            put(x, y, rgb)
 
-METAL=(148,178,184); METAL_D=(96,128,136); METAL_L=(196,220,224)
-BREAD=(214,150,84); BREAD_D=(172,108,54); CRUST=(240,196,132)
+
+def ellipse(cx, cy, rx, ry, rgb):
+    for y in range(cy - ry, cy + ry + 1):
+        t = (y - cy) / ry
+        if abs(t) > 1:
+            continue
+        half = int(rx * math.sqrt(1 - t * t))
+        for x in range(cx - half, cx + half + 1):
+            put(x, y, rgb)
+
+
+def rrect(x0, y0, x1, y1, r, rgb):
+    rect(x0 + r, y0, x1 - r, y1, rgb)
+    rect(x0, y0 + r, x1, y1 - r, rgb)
+    for cx, cy in ((x0 + r, y0 + r), (x1 - r, y0 + r),
+                   (x0 + r, y1 - r), (x1 - r, y1 - r)):
+        ellipse(cx, cy, r, r, rgb)
+
+
+def poly(points, rgb):
+    ys = [p[1] for p in points]
+    for y in range(min(ys), max(ys) + 1):
+        nodes = []
+        for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1]):
+            if (y1 <= y < y2) or (y2 <= y < y1):
+                nodes.append(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+        nodes.sort()
+        for a, b in zip(nodes[::2], nodes[1::2]):
+            for x in range(int(a), int(b) + 1):
+                put(x, y, rgb)
+
+
+def line(x0, y0, x1, y1, width, rgb):
+    steps = max(abs(x1 - x0), abs(y1 - y0), 1)
+    for s in range(steps + 1):
+        ellipse(int(x0 + (x1 - x0) * s / steps),
+                int(y0 + (y1 - y0) * s / steps), width, width, rgb)
+
+
+def dust(cx, cy, r):
+    for dx, dy, rr in ((0, 0, r), (-r, r // 3, r * 2 // 3),
+                       (r, r // 3, r * 2 // 3), (0, -r // 2, r * 2 // 3)):
+        ellipse(cx + dx, cy + dy, rr, rr, (253, 250, 242))
+
+
+INK = (62, 48, 42)
+MINT = (127, 181, 168)
+MINT_DARK = (88, 140, 130)
+SHELL = (238, 228, 208)
+CRUST = (196, 123, 51)
+CRUST_LIGHT = (226, 164, 92)
+
 
 def draw():
-    d=Canvas(); rng=random.Random(7)
-    d.rect(0,820,1024,1024,FLOOR); d.line([(0,820),(1024,820)],width=7)
-    d.ellipse(180,884,860,1000,CORAL)
-    # window + shelf with jars
-    d.rrect(96,110,360,380,24,CREAM); d.line([(228,110),(228,380)],width=7); d.line([(96,245),(360,245)],width=7)
-    d.ellipse(150,150,220,220,GOLD,outline=None)
-    d.rrect(700,300,940,330,10,(150,104,70))
-    for x,c in [(730,CORAL),(800,SOFA_L),(870,GOLD)]:
-        d.rrect(x,238,x+46,302,12,c)
-    # table
-    d.rrect(140,760,884,806,16,(150,104,70))
-    for x in (190,790): d.rrect(x,806,x+36,920,8,INK,outline=None)
-    # flour sack spilled
-    d.poly([(180,760),(210,660),(320,660),(350,760)],CREAM)
-    d.ellipse(214,700,316,756,WHITE,outline=None)
-    d.fluff(400,760,44); d.fluff(150,790,36)
-    # robot body
-    d.rrect(392,470,664,790,60,METAL)
-    d.rrect(440,560,616,720,36,METAL_L)
-    d.ellipse(492,596,564,668,CORAL)  # heart light
-    for x in (470,528,586): d.ellipse(x,706,x+26,732,GOLD,outline=None)
-    # arms raised holding the loaf overhead
-    d.line([(420,540),(330,380)],color=METAL_D,width=52)
-    d.line([(636,540),(726,380)],color=METAL_D,width=52)
-    d.ellipse(292,338,368,414,METAL)
-    d.ellipse(688,338,764,414,METAL)
-    # head
-    d.rrect(402,250,654,500,70,METAL)
-    d.line([(528,250),(528,176)],width=12); d.ellipse(498,132,558,192,CORAL)
-    d.rrect(356,340,402,440,20,METAL_D); d.rrect(654,340,700,440,20,METAL_D)
-    d.rrect(440,310,616,452,44,(38,58,64))
-    # proud closed happy eyes + grin
-    d.arc(492,368,30,24,180,350,WHITE,width=10)
-    d.arc(564,368,30,24,180,350,WHITE,width=10)
-    d.arc(528,404,34,26,15,165,WHITE,width=9)
-    d.ellipse(452,398,492,430,PINK,outline=None)
-    d.ellipse(564,398,604,430,PINK,outline=None)
-    # the lopsided sourdough, hoisted high, flour dusted
-    d.ellipse(330,120,730,330,BREAD)
-    d.ellipse(380,150,680,300,CRUST,outline=None)
-    for pts in [[(420,210),(500,180),(580,205)],[(450,258),(540,232),(630,252)]]:
-        d.line(pts,color=BREAD_D,width=13)
-    for cx,cy,r in [(430,150,40),(560,128,46),(660,170,36),(512,300,34)]:
-        d.fluff(cx,cy,r)
-    # flour in the air
-    for _ in range(80):
-        x,y,r=rng.uniform(30,994),rng.uniform(40,820),rng.uniform(4,10)
-        d.ellipse(x-r,y-r,x+r,y+r,WHITE,outline=None)
-    return d
+    # Warm kitchen: tiled wall, window glow, shelf of jars.
+    rect(0, 0, W, 800, (247, 231, 205))
+    for y in range(80, 800, 80):
+        line(0, y, W, y, 2, (232, 210, 178))
+    for x in range(64, W, 128):
+        line(x, 0, x, 800, 2, (236, 216, 186))
+    rrect(70, 80, 320, 380, 90, (150, 104, 66))
+    rrect(88, 98, 302, 362, 78, (255, 226, 160))
+    ellipse(195, 200, 62, 62, (255, 196, 92))
+    line(195, 98, 195, 362, 7, (150, 104, 66))
+    line(88, 240, 302, 240, 7, (150, 104, 66))
+    rrect(720, 170, 960, 196, 8, (150, 104, 66))
+    for cx, rgb in ((770, (196, 96, 74)), (845, (96, 150, 140)),
+                    (915, (226, 164, 92))):
+        rrect(cx - 30, 96, cx + 30, 170, 12, rgb)
+        rect(cx - 34, 84, cx + 34, 100, (120, 82, 54))
+    # Counter the robot stands behind, flour already everywhere.
+    rect(0, 800, W, H, (166, 112, 70))
+    rect(0, 800, W, 838, (196, 140, 92))
+    for cx, cy, r in ((180, 880, 42), (850, 900, 48), (512, 950, 36),
+                      (330, 930, 28), (700, 860, 26)):
+        dust(cx, cy, r)
+    # Spilled flour bag, bottom left: the scene of the crime.
+    poly([(96, 980), (120, 830), (240, 830), (268, 980)], (214, 188, 150))
+    poly([(120, 830), (240, 830), (228, 884), (132, 884)], (188, 158, 118))
+    ellipse(180, 922, 44, 34, (253, 250, 242))
+    dust(300, 972, 34)
+    # Rolling pin, bottom right.
+    line(760, 952, 930, 900, 26, (214, 170, 118))
+    line(724, 964, 762, 952, 13, (150, 104, 66))
+    line(928, 900, 966, 888, 13, (150, 104, 66))
+    # Legs and proud little feet below the counter line.
+    rrect(420, 760, 478, 880, 24, MINT_DARK)
+    rrect(546, 760, 604, 880, 24, MINT_DARK)
+    ellipse(446, 892, 58, 26, INK)
+    ellipse(578, 892, 58, 26, INK)
+    # Body in a flour-dusted apron.
+    rrect(352, 520, 672, 820, 90, INK)
+    rrect(364, 532, 660, 808, 82, MINT)
+    poly([(420, 560), (604, 560), (648, 800), (376, 800)], (253, 248, 236))
+    line(420, 560, 376, 800, 5, (216, 204, 184))
+    line(604, 560, 648, 800, 5, (216, 204, 184))
+    rrect(462, 690, 562, 770, 16, (240, 230, 210))
+    line(462, 716, 562, 716, 4, (216, 204, 184))
+    for cx, cy in ((512, 600), (512, 648)):
+        ellipse(cx, cy, 13, 13, (196, 96, 74))
+    for cx, cy, r in ((440, 640, 20), (590, 730, 24), (500, 790, 18),
+                      (620, 610, 15), (410, 750, 16)):
+        dust(cx, cy, r)
+    # Arms hoisting the board overhead, clear of the face.
+    line(386, 590, 292, 254, 38, INK)
+    line(386, 590, 292, 254, 29, MINT)
+    line(638, 590, 732, 254, 38, INK)
+    line(638, 590, 732, 254, 29, MINT)
+    ellipse(288, 246, 40, 34, INK)
+    ellipse(288, 246, 31, 26, SHELL)
+    ellipse(736, 246, 40, 34, INK)
+    ellipse(736, 246, 31, 26, SHELL)
+    # Head: cream shell and dark face screen under the board.
+    ellipse(322, 372, 36, 58, INK)
+    ellipse(322, 372, 27, 49, MINT_DARK)
+    ellipse(702, 372, 36, 58, INK)
+    ellipse(702, 372, 27, 49, MINT_DARK)
+    ellipse(512, 372, 196, 168, INK)
+    ellipse(512, 372, 185, 157, SHELL)
+    ellipse(512, 386, 152, 124, (44, 74, 78))
+    # One big glowing eye squinting with pride, one happy arc.
+    ellipse(452, 368, 52, 58, (255, 226, 150))
+    ellipse(452, 378, 30, 38, (255, 196, 92))
+    ellipse(452, 384, 15, 20, INK)
+    ellipse(446, 372, 6, 8, (255, 255, 255))
+    poly([(398, 330), (506, 330), (506, 362), (398, 378)], (44, 74, 78))
+    line(398, 372, 506, 356, 8, INK)
+    line(548, 386, 584, 356, 10, (255, 226, 150))
+    line(584, 356, 620, 386, 10, (255, 226, 150))
+    # Rosy cheeks and a small, satisfied smile.
+    ellipse(404, 448, 34, 20, (244, 164, 138))
+    ellipse(620, 448, 34, 20, (244, 164, 138))
+    line(478, 456, 512, 476, 8, (255, 226, 150))
+    line(512, 476, 546, 456, 8, (255, 226, 150))
+    # Flour dusted over the shell where the board does not cover it.
+    dust(386, 296, 20)
+    dust(638, 296, 20)
+    dust(356, 340, 16)
+    dust(668, 346, 16)
+    # The board overhead, and on it the gloriously lopsided loaf.
+    rrect(238, 204, 786, 250, 20, INK)
+    rrect(248, 212, 776, 242, 16, (196, 140, 92))
+    line(280, 227, 744, 227, 4, (166, 112, 70))
+    # Loaf body leaning hard to the right, one end sagging off.
+    ellipse(500, 132, 238, 100, INK)
+    ellipse(500, 132, 227, 91, CRUST)
+    ellipse(452, 104, 180, 70, CRUST_LIGHT)
+    ellipse(716, 176, 84, 68, INK)
+    ellipse(716, 176, 74, 58, CRUST)
+    ellipse(700, 154, 52, 38, CRUST_LIGHT)
+    ellipse(292, 160, 62, 54, CRUST)
+    # Score slashes opening like a grin.
+    for cx, cy in ((390, 98), (500, 80), (606, 98)):
+        line(cx - 44, cy + 18, cx + 44, cy - 18, 13, (250, 228, 188))
+    # Flour still on the crust, and a cloud of it in the air.
+    dust(420, 70, 20)
+    dust(580, 58, 16)
+    dust(700, 122, 15)
+    for cx, cy, r in ((196, 300, 20), (836, 320, 24), (180, 460, 18),
+                      (850, 470, 20), (250, 120, 15), (800, 110, 16)):
+        dust(cx, cy, r)
+    # A wheat sprig for ceremony.
+    line(846, 640, 886, 520, 6, (196, 150, 74))
+    for i in range(5):
+        ellipse(862 + i * 6, 620 - i * 26, 16, 26, (226, 178, 96))
+        ellipse(894 - i * 2, 606 - i * 26, 16, 26, (214, 164, 84))
+
+
+def png_bytes():
+    raw = b"".join(b"\x00" + bytes(px[y * W * 3:(y + 1) * W * 3])
+                   for y in range(H))
+
+    def chunk(tag, data):
+        body = tag + data
+        return (struct.pack(">I", len(data)) + body
+                + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF))
+
+    ihdr = struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
 
 def main():
-    out_dir="/output"
-    try: os.makedirs(out_dir,exist_ok=True)
+    draw()
+    data = png_bytes()
+    assert len(data) <= 1024 * 1024, len(data)
+    try:
+        os.makedirs("/output", exist_ok=True)
+        with open("/output/entry.png", "wb") as handle:
+            handle.write(data)
     except OSError:
-        out_dir="output"; os.makedirs(out_dir,exist_ok=True)
-    with open(os.path.join(out_dir,"entry.png"),"wb") as f:
-        f.write(draw().png())
+        with open("entry.png", "wb") as handle:
+            handle.write(data)
 
-if __name__=="__main__":
+
+if __name__ == "__main__":
     main()
